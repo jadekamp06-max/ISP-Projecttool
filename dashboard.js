@@ -548,8 +548,7 @@
       timeEl.textContent = `Laatst bijgewerkt: ${new Date().toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })}`;
     }
   }
-
-  function prepareProjectDataForAi(project, metrics, anonymize) {
+function prepareProjectDataForAi(project, metrics, anonymize) {
     return {
       projectnummer: project.projectnummer,
       klant: anonymize ? 'OPDRACHTGEVER_GEANONYMISEERD' : project.klant,
@@ -557,19 +556,27 @@
       status: project.status,
       begroteUren: metrics.begroteUren,
       werkelijkeUren: metrics.werkelijkeUren,
+      werkelijkeWerkplaatsUren: project.werkelijkeWerkplaatsUren || 0,
+      werkelijkeKantoorUren: project.werkelijkeKantoorUren || 0,
+      werkelijkeOveruren: project.werkelijkeOveruren || 0,
       verschilUren: metrics.verschilUren,
-      afwijkingUrenPct: metrics.afwijkingUrenPct.toFixed(1),
+      afwijkingUrenPct: Number(metrics.afwijkingUrenPct.toFixed(1)),
       uurtarief: metrics.uurtarief,
       arbeidBegroot: metrics.arbeidBegroot,
       arbeidWerkelijk: metrics.arbeidWerkelijk,
       begrootMateriaal: metrics.begrootMateriaal,
       werkelijkMateriaal: metrics.werkelijkMateriaal,
       verschilMateriaal: metrics.verschilMateriaal,
-      afwijkingMateriaalPct: metrics.afwijkingMateriaalPct.toFixed(1),
+      afwijkingMateriaalPct: Number(metrics.afwijkingMateriaalPct.toFixed(1)),
       totaalBegrootBudget: metrics.totaalBegrootBudget,
       totaleWerkelijkeKosten: metrics.totaleWerkelijkeKosten,
       verschilBudget: metrics.verschilBudget,
-      afwijkingBudgetPct: metrics.afwijkingBudgetPct.toFixed(1),
+      afwijkingBudgetPct: Number(metrics.afwijkingBudgetPct.toFixed(1)),
+      verkoopprijs: metrics.verkoopprijs,
+      begroteMargeEuro: metrics.begroteMargeEuro,
+      begroteMargePct: Number(metrics.begroteMargePct.toFixed(1)),
+      gerealiseerdeMargeEuro: metrics.gerealiseerdeMargeEuro,
+      gerealiseerdeMargePct: Number(metrics.gerealiseerdeMargePct.toFixed(1)),
       bestelstatus: project.bestelstatus,
       heeftVertraging: metrics.heeftVertraging,
       statusLevel: metrics.statusLevel,
@@ -583,6 +590,16 @@
     const isOrange = payload.statusLevel === 'ORANJE';
     const hasDelay = payload.heeftVertraging;
 
+    const urenResterend = Math.max(0, payload.verschilUren);
+    const dagenResterend = (urenResterend / 8).toFixed(1).replace('.', ',');
+    const margeVerschil = payload.gerealiseerdeMargeEuro - payload.begroteMargeEuro;
+    const isMargeGezond = payload.gerealiseerdeMargePct >= 15;
+
+    let deptDetail = '';
+    if (payload.werkelijkeWerkplaatsUren > 0 || payload.werkelijkeKantoorUren > 0) {
+      deptDetail = ` (waarvan <strong>${payload.werkelijkeWerkplaatsUren} u</strong> werkplaats en <strong>${payload.werkelijkeKantoorUren} u</strong> kantoor/engineering${payload.werkelijkeOveruren > 0 ? `, incl. ${payload.werkelijkeOveruren} overuren` : ''})`;
+    }
+
     let verdictHtml = '';
     let bottlenecksHtml = '';
     let adviceHtml = '';
@@ -591,100 +608,157 @@
       if (isRed) {
         verdictHtml = `
           <div class="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 font-extrabold text-xs">
-            Aandacht vereist &mdash; Overschrijding van het budget
+            Kritieke Overschrijding (${payload.afwijkingBudgetPct > 0 ? '+' : ''}${payload.afwijkingBudgetPct}% op projectbudget)
           </div>
           <p class="text-xs leading-relaxed text-slate-700 mt-2">
-            Dit project loopt op dit moment niet volgens plan. Het budget wordt overschreden met <strong>${payload.afwijkingBudgetPct}%</strong> (&euro;&nbsp;${Math.abs(payload.verschilBudget).toLocaleString('nl-NL')}). Tijd om even bij te sturen.
+            Project <strong>${payload.projectnummer}</strong> overschrijdt de voorcalculatie met <strong>&euro;&nbsp;${Math.abs(payload.verschilBudget).toLocaleString('nl-NL')}</strong>. 
+            De werkelijke projectkosten staan nu op <strong>&euro;&nbsp;${payload.totaleWerkelijkeKosten.toLocaleString('nl-NL')}</strong> tegenover een begroting van &euro;&nbsp;${payload.totaalBegrootBudget.toLocaleString('nl-NL')}.
+          </p>
+          <p class="text-xs leading-relaxed text-slate-700 mt-1.5">
+            <strong>Impact op winstmarge:</strong> De projectmarge is gedaald van <strong>${payload.begroteMargePct}%</strong> (&euro;&nbsp;${payload.begroteMargeEuro.toLocaleString('nl-NL')}) naar <strong>${payload.gerealiseerdeMargePct}%</strong> (&euro;&nbsp;${payload.gerealiseerdeMargeEuro.toLocaleString('nl-NL')}).
           </p>
         `;
+
         bottlenecksHtml = `
-          <ul class="text-xs space-y-1.5 list-disc list-inside text-slate-700">
-            <li><strong>Uren in de werkplaats:</strong> Er zijn ${Math.abs(payload.verschilUren)} uur meer gemaakt dan begroot (+${payload.afwijkingUrenPct}%).</li>
-            <li><strong>Materiaalkosten:</strong> Inkoop valt &euro;&nbsp;${Math.abs(payload.verschilMateriaal).toLocaleString('nl-NL')} hoger uit (+${payload.afwijkingMateriaalPct}%).</li>
-            ${hasDelay ? `<li class="text-amber-800 font-bold"><strong>Levering onderdelen:</strong> ${payload.bestelstatus}</li>` : '<li><strong>Onderdelen:</strong> Alle bestelde delen zijn aanwezig in de werkplaats.</li>'}
+          <ul class="text-xs space-y-2 list-disc list-inside text-slate-700">
+            <li>
+              <strong>Arbeid &amp; Uren:</strong> ${payload.werkelijkeUren} u geboekt vs. ${payload.begroteUren} u begroot${deptDetail}. 
+              ${payload.verschilUren < 0 
+                ? `Dat is <strong>${Math.abs(payload.verschilUren)} uur overschrijding</strong> (&euro;&nbsp;${Math.abs(payload.verschilUren * payload.uurtarief).toLocaleString('nl-NL')} extra arbeidskosten).` 
+                : `Nog ${urenResterend} u (${dagenResterend} mandagen) over.`}
+            </li>
+            <li>
+              <strong>Materiaal &amp; Inkoopprijs:</strong> Werkelijke inkoop staat op <strong>&euro;&nbsp;${payload.werkelijkMateriaal.toLocaleString('nl-NL')}</strong> t.o.v. &euro;&nbsp;${payload.begrootMateriaal.toLocaleString('nl-NL')} begroot 
+              (${payload.verschilMateriaal < 0 ? `<span class="text-rose-700 font-bold">+&euro;&nbsp;${Math.abs(payload.verschilMateriaal).toLocaleString('nl-NL')} duurder</span>` : `nog &euro;&nbsp;${payload.verschilMateriaal.toLocaleString('nl-NL')} inkoopruimte`}).
+            </li>
+            <li class="${hasDelay ? 'text-amber-900 font-bold' : ''}">
+              <strong>Toeleverancier:</strong> ${payload.bestelstatus}
+            </li>
           </ul>
         `;
+
         adviceHtml = `
-          <div class="space-y-1.5 text-xs text-slate-700">
-            <p><strong>Wat kun je nu doen?</strong></p>
-            <ol class="list-decimal list-inside space-y-1 text-slate-700">
-              <li>Bespreek de uren direct bij het overleg van 07:00 met de werkplaats.</li>
-              <li>${hasDelay ? 'Bel vandaag met de leverancier om de exacte levertermijn vast te leggen.' : 'Controleer hoeveel werk er nog precies moet gebeuren om het project af te ronden.'}</li>
-              <li>Overleg met de klant over eventueel meerwerk voor de extra gemaakte uren.</li>
+          <div class="space-y-2 text-xs text-slate-700">
+            <p class="font-bold text-[#0a2246]">Concreet actieplan (Direct oppakken):</p>
+            <ol class="list-decimal list-inside space-y-1.5 text-slate-700">
+              <li><strong>Werkplaats (07:00 overleg):</strong> Inventariseer hoeveel uur er nog exact nodig is voor afronding en montage, zodat de uitloop niet verder oploopt.</li>
+              <li><strong>Meerwerk &amp; Klant:</strong> Controleer of de ${Math.abs(payload.verschilUren)} meeruren of hogere materiaalinkoop komen door klantwijzigingen; stel direct een meerwerkofferte op.</li>
+              <li><strong>Inkoop &amp; Planning:</strong> ${hasDelay ? 'Bel vandaag de leverancier na voor een harde leverdatum en plan de montage pas in zodra de onderdelen binnen zijn (voorkom wachturen).' : 'Blokkeer nieuwe niet-noodzakelijke materiaalaankopen op dit projectnummer zonder akkoord projectleider.'}</li>
             </ol>
           </div>
         `;
       } else if (isOrange) {
         verdictHtml = `
           <div class="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 font-extrabold text-xs">
-            Matig &mdash; Let op de uren en planning
+            Aandachtspunt &mdash; Project zit in de risicozone (${payload.afwijkingBudgetPct > 0 ? '+' : ''}${payload.afwijkingBudgetPct}%)
           </div>
           <p class="text-xs leading-relaxed text-slate-700 mt-2">
-            Het project loopt nog redelijk, maar er zijn een paar punten die aandacht vragen (+${payload.afwijkingBudgetPct}% op het budget). Met wat extra oplettendheid blijft het netjes binnen de perken.
+            Project <strong>${payload.projectnummer}</strong> ligt nog op koers voor een positief resultaat, maar de marges worden krapper. 
+            Huidige kosten: <strong>&euro;&nbsp;${payload.totaleWerkelijkeKosten.toLocaleString('nl-NL')}</strong> (begroot: &euro;&nbsp;${payload.totaalBegrootBudget.toLocaleString('nl-NL')}).
+          </p>
+          <p class="text-xs leading-relaxed text-slate-700 mt-1.5">
+            <strong>Marge-ontwikkeling:</strong> Verwachte marge staat op <strong>${payload.gerealiseerdeMargePct}%</strong> (&euro;&nbsp;${payload.gerealiseerdeMargeEuro.toLocaleString('nl-NL')}), een verschil van ${margeVerschil >= 0 ? '+' : ''}&euro;&nbsp;${margeVerschil.toLocaleString('nl-NL')} t.o.v. de offertecalculatie.
           </p>
         `;
+
         bottlenecksHtml = `
-          <ul class="text-xs space-y-1.5 list-disc list-inside text-slate-700">
-            <li><strong>Resterende uren:</strong> Er zijn nog ${Math.max(0, payload.verschilUren)} van de ${payload.begroteUren} begrote uren over.</li>
-            <li><strong>Leverancier &amp; bestellingen:</strong> ${payload.bestelstatus}</li>
+          <ul class="text-xs space-y-2 list-disc list-inside text-slate-700">
+            <li>
+              <strong>Urenverbruik:</strong> ${payload.werkelijkeUren} van de ${payload.begroteUren} begrote uren verbruikt${deptDetail}. 
+              Er resteert nog <strong>${urenResterend} uur</strong> (ca. ${dagenResterend} werkdagen voor 1 monteur).
+            </li>
+            <li>
+              <strong>Inkoopprijs materiaal:</strong> &euro;&nbsp;${payload.werkelijkMateriaal.toLocaleString('nl-NL')} besteed van de begrote &euro;&nbsp;${payload.begrootMateriaal.toLocaleString('nl-NL')} (${payload.afwijkingMateriaalPct > 0 ? `+${payload.afwijkingMateriaalPct}%` : `${payload.afwijkingMateriaalPct}%`}).
+            </li>
+            <li class="${hasDelay ? 'text-amber-900 font-bold' : ''}">
+              <strong>Levering &amp; Logistiek:</strong> ${payload.bestelstatus}
+            </li>
           </ul>
         `;
+
         adviceHtml = `
-          <div class="space-y-1.5 text-xs text-slate-700">
-            <p><strong>Wat kun je nu doen?</strong></p>
-            <ol class="list-decimal list-inside space-y-1 text-slate-700">
-              <li>Stem tijdens het overleg van 07:00 even af met de voorman in de werkplaats.</li>
-              <li>${hasDelay ? 'Houd de levering van de vertraagde onderdelen scherp in de gaten.' : 'Zorg dat de resterende werkzaamheden binnen het beschikbare urenbudget blijven.'}</li>
-              <li>Check alvast of de volgende bewerking direct kan starten.</li>
+          <div class="space-y-2 text-xs text-slate-700">
+            <p class="font-bold text-[#0a2246]">Aanbevolen bijsturing:</p>
+            <ol class="list-decimal list-inside space-y-1.5 text-slate-700">
+              <li><strong>Dagstart werkplaats:</strong> Bespreek met de voorman of de resterende werkzaamheden haalbaar zijn binnen de overgebleven <strong>${urenResterend} uur</strong>.</li>
+              <li><strong>Leveranciersbewaking:</strong> ${hasDelay ? 'Vraag een bevestigde track & trace op bij de leverancier en schuif indien nodig met de werkplaatsbezetting zodat er geen uren verloren gaan.' : 'Check of alle resterende grijpvoorraad en lasmaterialen klaarliggen bij de werkplek.'}</li>
+              <li><strong>Tussentijdse controle:</strong> Controleer eind deze week opnieuw de urenstand voordat de eindtest/FAT start.</li>
             </ol>
           </div>
         `;
       } else {
         verdictHtml = `
           <div class="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-950 font-extrabold text-xs">
-            Goed &mdash; Loopt keurig volgens planning
+            Op Koers &mdash; Binnen uren- en inkoopbudget (${payload.afwijkingBudgetPct}%)
           </div>
           <p class="text-xs leading-relaxed text-slate-700 mt-2">
-            Dit project loopt uitstekend. Zowel de uren in de werkplaats als de materiaalkosten blijven netjes binnen de begroting (ruimte van &euro;&nbsp;${payload.verschilBudget.toLocaleString('nl-NL')}).
+            Project <strong>${payload.projectnummer}</strong> presteert uitstekend. Er is momenteel <strong>&euro;&nbsp;${payload.verschilBudget.toLocaleString('nl-NL')} budgetruimte</strong> over ten opzichte van de voorcalculatie.
+          </p>
+          <p class="text-xs leading-relaxed text-slate-700 mt-1.5">
+            <strong>Margepositie:</strong> Huidige bruto marge bedraagt <strong>${payload.gerealiseerdeMargePct}%</strong> (&euro;&nbsp;${payload.gerealiseerdeMargeEuro.toLocaleString('nl-NL')} op een verkoopprijs van &euro;&nbsp;${payload.verkoopprijs.toLocaleString('nl-NL')}).
           </p>
         `;
+
         bottlenecksHtml = `
-          <p class="text-xs text-slate-700">
-            Geen knelpunten. Alle onderdelen zijn op tijd binnen en de uren lopen precies volgens verwachting. Er is nog <strong>${payload.verschilUren} uur</strong> begroot.
-          </p>
+          <ul class="text-xs space-y-2 list-disc list-inside text-slate-700">
+            <li>
+              <strong>Urenbudget:</strong> ${payload.werkelijkeUren} u geboekt van de ${payload.begroteUren} begrote uren${deptDetail}. Nog <strong>${urenResterend} uur</strong> (${dagenResterend} mandagen) beschikbaar voor afronding.
+            </li>
+            <li>
+              <strong>Inkoopprijs materiaal:</strong> &euro;&nbsp;${payload.werkelijkMateriaal.toLocaleString('nl-NL')} ingekocht tegenover &euro;&nbsp;${payload.begrootMateriaal.toLocaleString('nl-NL')} begrote inkoopprijs (voordeel van &euro;&nbsp;${payload.verschilMateriaal.toLocaleString('nl-NL')}).
+            </li>
+            <li>
+              <strong>Leveranciers:</strong> ${payload.bestelstatus}
+            </li>
+          </ul>
         `;
+
         adviceHtml = `
-          <div class="space-y-1.5 text-xs text-slate-700">
-            <p><strong>Wat kun je nu doen?</strong></p>
-            <ol class="list-decimal list-inside space-y-1 text-slate-700">
-              <li>Lekker zo doorgaan, geen actie nodig voor het ochtendoverleg.</li>
-              <li>Alvast de eindcontrole en het transport naar de klant inplannen.</li>
+          <div class="space-y-2 text-xs text-slate-700">
+            <p class="font-bold text-[#0a2246]">Vervolgstappen voor optimale afronding:</p>
+            <ol class="list-decimal list-inside space-y-1.5 text-slate-700">
+              <li><strong>Planning &amp; Kwaliteit:</strong> Huidige werkwijze vasthouden; geen escalatie nodig in het 07:00 ochtendoverleg.</li>
+              <li><strong>Levering &amp; Facturatie:</strong> Plan tijdig de eindinspectie, eventuele FAT-test en het transport naar de klant in.</li>
+              <li><strong>Benchmark:</strong> Gebruik de inkoopprijzen en urennormen van dit project als referentie voor vergelijkbare aanvragen.</li>
             </ol>
           </div>
         `;
       }
     } else {
-      // Afgerond project
+      // Afgerond project (Nacalculatie & Evaluatie)
       verdictHtml = `
         <div class="p-2.5 rounded-lg ${isRed ? 'bg-rose-50 border border-rose-200 text-rose-950' : 'bg-blue-50 border border-blue-200 text-[#0a2246]'} font-extrabold text-xs">
-          Afgerond &mdash; ${isRed ? 'Project met overschrijding afgesloten' : 'Project succesvol en binnen budget afgerond'}
+          Afgerond Project &mdash; ${isRed ? 'Budgetoverschrijding in nacalculatie' : (isMargeGezond ? 'Winstgevend afgesloten binnen begroting' : 'Afgesloten met krappe marge')}
         </div>
         <p class="text-xs leading-relaxed text-slate-700 mt-2">
-          Eindresultaat: <strong>${payload.verschilBudget >= 0 ? '+' : ''}&euro;&nbsp;${payload.verschilBudget.toLocaleString('nl-NL')}</strong> (${payload.afwijkingBudgetPct}% afwijking t.o.v. de begroting).
+          Eindresultaat t.o.v. voorcalculatie: <strong>${payload.verschilBudget >= 0 ? '+' : ''}&euro;&nbsp;${payload.verschilBudget.toLocaleString('nl-NL')}</strong> (${payload.afwijkingBudgetPct > 0 ? '+' : ''}${payload.afwijkingBudgetPct}%).
+        </p>
+        <p class="text-xs leading-relaxed text-slate-700 mt-1.5">
+          <strong>Definitieve projectmarge:</strong> <strong>${payload.gerealiseerdeMargePct}%</strong> (&euro;&nbsp;${payload.gerealiseerdeMargeEuro.toLocaleString('nl-NL')}) t.o.v. begrote marge van ${payload.begroteMargePct}% (&euro;&nbsp;${payload.begroteMargeEuro.toLocaleString('nl-NL')}).
         </p>
       `;
+
       bottlenecksHtml = `
-        <div class="text-xs space-y-1 text-slate-700">
-          <p><strong>Overzicht nacalculatie:</strong></p>
-          <p>Werkelijke uren: <strong>${payload.werkelijkeUren} u</strong> (begroot: ${payload.begroteUren} u). Materiaalkosten: <strong>&euro;&nbsp;${payload.werkelijkMateriaal.toLocaleString('nl-NL')}</strong> (begroot: &euro;&nbsp;${payload.begrootMateriaal.toLocaleString('nl-NL')}).</p>
-        </div>
+        <ul class="text-xs space-y-2 list-disc list-inside text-slate-700">
+          <li>
+            <strong>Nacalculatie Uren:</strong> ${payload.werkelijkeUren} u gerealiseerd vs. ${payload.begroteUren} u begroot${deptDetail} (${payload.afwijkingUrenPct > 0 ? `+${payload.afwijkingUrenPct}%` : `${payload.afwijkingUrenPct}%`}).
+          </li>
+          <li>
+            <strong>Nacalculatie Inkoopprijs:</strong> &euro;&nbsp;${payload.werkelijkMateriaal.toLocaleString('nl-NL')} werkelijke inkoop vs. &euro;&nbsp;${payload.begrootMateriaal.toLocaleString('nl-NL')} begroot (${payload.afwijkingMateriaalPct > 0 ? `+${payload.afwijkingMateriaalPct}%` : `${payload.afwijkingMateriaalPct}%`}).
+          </li>
+          <li>
+            <strong>Eindstatus leveringen:</strong> ${payload.bestelstatus}
+          </li>
+        </ul>
       `;
+
       adviceHtml = `
-        <div class="space-y-1 text-xs text-slate-700">
-          <p><strong>Wat leren we hiervan voor volgende offertes?</strong></p>
-          <ol class="list-decimal list-inside space-y-1 text-slate-700">
-            <li>${isRed ? 'Reken bij een volgend soortgelijk project wat extra uren en materiaalmarge in de offerte.' : 'Deze calculatie klopte heel goed; bewaar dit project als handig sjabloon voor nieuwe aanvragen.'}</li>
-            <li>Dossier is compleet en klaar voor het archief.</li>
+        <div class="space-y-2 text-xs text-slate-700">
+          <p class="font-bold text-[#0a2246]">Lessen voor toekomstige voorcalculaties:</p>
+          <ol class="list-decimal list-inside space-y-1.5 text-slate-700">
+            <li><strong>Calculatienorm bijstellen:</strong> ${payload.afwijkingUrenPct > 5 ? `Verhoog de urennorm voor dit type constructie/assemblage met ca. ${Math.ceil(payload.afwijkingUrenPct)}% in toekomstige offertes.` : 'De ingeschatte urennorm was zeer accuraat voor dit type werk.'}</li>
+            <li><strong>Inkoopprijs-indexatie:</strong> ${payload.afwijkingMateriaalPct > 5 ? `Materiaalinkoop viel ${payload.afwijkingMateriaalPct}% hoger uit; werk de kostprijzen in het calculatiesjabloon bij met de laatste leveranciersprijzen.` : 'Inkoopprijzen kwamen goed overeen met de calculatie.'}</li>
+            <li><strong>Dossierafsluiting:</strong> Controleer of alle meerwerkbonnen zijn gefactureerd en archiveer het project.</li>
           </ol>
         </div>
       `;
@@ -697,33 +771,45 @@
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
 
     const promptText = `
-Je bent een ervaren senior projectcontroller en technisch adviseur bij machinebouw- en constructiebedrijf "Industrial Solution Partner" (ISP Barendrecht).
-Analyseer onderstaande voorcalculatie vs. nacalculatie gegevens van een project:
+Je bent een ervaren senior projectcontroller en technisch bedrijfsadviseur bij machinebouw- en constructiebedrijf "Industrial Solution Partner" (ISP Barendrecht).
+Je schrijft een diepgaand, praktisch en helder voortgangs- en nacalculatieadvies voor dit specifieke project.
 
-Projectgegevens:
+PROJECTGEGEVENS:
 - Projectnummer: ${payload.projectnummer}
 - Klant: ${payload.klant}
 - Projectnaam: ${payload.projectnaam}
-- Fase: ${payload.status} (Lopend of Afgerond)
-- Begrote uren: ${payload.begroteUren} u | Werkelijke uren: ${payload.werkelijkeUren} u (Afwijking: ${payload.afwijkingUrenPct}%)
-- Uurtarief: € ${payload.uurtarief}/u
-- Begroot materiaal: € ${payload.begrootMateriaal} | Werkelijk materiaal: € ${payload.werkelijkMateriaal} (Afwijking: ${payload.afwijkingMateriaalPct}%)
-- Totaal begroot budget: € ${payload.totaalBegrootBudget} | Totale werkelijke kosten: € ${payload.totaleWerkelijkeKosten}
-- Marge / Verschil Budget: € ${payload.verschilBudget} (${payload.afwijkingBudgetPct}%)
-- Bestel- en toeleveranciersstatus: ${payload.bestelstatus}
-- Heeft vertraging: ${payload.heeftVertraging ? 'JA' : 'NEE'}
+- Projectfase: ${payload.status} (Lopend of Afgerond)
+- Verkoopprijs (offerte): € ${payload.verkoopprijs}
+- Begrote uren: ${payload.begroteUren} u | Werkelijke uren: ${payload.werkelijkeUren} u (Afwijking: ${payload.afwijkingUrenPct}%, Verschil: ${payload.verschilUren} u)
+- Urensplitsing (indien bekend): Werkplaats ${payload.werkelijkeWerkplaatsUren} u, Kantoor ${payload.werkelijkeKantoorUren} u, Overuren ${payload.werkelijkeOveruren} u
+- Intern uurtarief: € ${payload.uurtarief}/u (Arbeid begroot: € ${payload.arbeidBegroot} vs. werkelijk: € ${payload.arbeidWerkelijk})
+- Begrote inkoopprijs materiaal: € ${payload.begrootMateriaal} | Werkelijke inkoopprijs materiaal: € ${payload.werkelijkMateriaal} (Afwijking: ${payload.afwijkingMateriaalPct}%, Verschil: € ${payload.verschilMateriaal})
+- Totaal begroot kostenbudget: € ${payload.totaalBegrootBudget} | Totale werkelijke kosten: € ${payload.totaleWerkelijkeKosten} (Verschil: € ${payload.verschilBudget}, Afwijking: ${payload.afwijkingBudgetPct}%)
+- Begrote marge: € ${payload.begroteMargeEuro} (${payload.begroteMargePct}%) | Gerealiseerde marge: € ${payload.gerealiseerdeMargeEuro} (${payload.gerealiseerdeMargePct}%)
+- Bestel- en leveranciersstatus: ${payload.bestelstatus} (Leveranciersvertraging: ${payload.heeftVertraging ? 'JA' : 'NEE'})
 
-Geef je analyse in heldere, simpele en begrijpelijke mensentaal (geen moeilijke managementtaal of jargon). Structureer in exact 3 delen:
-DEEL 1: HOE STAAT HET ERVOOR? (Loopt het project goed, matig of is er een overschrijding?)
-DEEL 2: WAAR MOET JE OP LETTEN? (Wat zijn de concrete aandachtspunten qua uren, materiaal of levering?)
-DEEL 3: WAT MOET ER NU GEBEUREN? (Concreet en praktisch advies voor het ochtendoverleg of de volgende stap)
+OPDRACHT:
+Geef een uitgebreide, concrete en goed leesbare analyse in duidelijke Nederlandse mensentaal (geen vaag jargon, maar scherpe inzichten op basis van bovenstaande exacte cijfers). Structureer je antwoord in exact deze 3 delen:
 
-Houd de taal vriendelijk, duidelijk en praktisch gericht op de werkplaats en projectleiding van ISP.
+DEEL 1: HOE STAAT HET ERVOOR?
+- Geef een helder oordeel over de financiële gezondheid en planning van dit project.
+- Benoem expliciet de huidige kosten vs. begroting én het effect op de projectmarge (€ en %).
+- Reken uit hoeveel mandagen (à 8 uur) er nog over zijn in het urenbudget (of hoeveel mandagen er al overheen is gegaan).
+
+DEEL 2: WAAR MOET JE OP LETTEN?
+- Analyseer apart: (1) Uren & werkplaatsrendement, (2) Inkoopprijs van materialen, en (3) Leveranciers & levertijden.
+- Benoem waar het grootste financiële of planningstechnische risico zit voor dit specifieke project.
+
+DEEL 3: WAT MOET ER NU GEBEUREN?
+- Geef 3 tot 4 concrete, direct uitvoerbare actiepunten voor:
+  1. De werkplaats / dagstart van 07:00 uur
+  2. Inkoop / toeleveranciers
+  3. De klant / projectleiding (bijv. meerwerk claimen, planning afstemmen of calculatienormen bijstellen voor toekomstige offertes).
 `;
 
     const requestBody = {
       contents: [{ parts: [{ text: promptText }] }],
-      generationConfig: { temperature: 0.2, maxOutputTokens: 900 }
+      generationConfig: { temperature: 0.25, maxOutputTokens: 1600 }
     };
 
     const response = await fetch(endpoint, {
@@ -743,8 +829,9 @@ Houd de taal vriendelijk, duidelijk en praktisch gericht op de werkplaats en pro
 
     return parseGeminiResponseText(rawAiText, payload);
   }
-
-  function parseGeminiResponseText(text, payload) {
+function parseGeminiResponseText(text, payload) {):
+    return parseGeminiResponseText(rawAiText, payload);
+  }
     const lines = text.split('\n');
     let part1 = [];
     let part2 = [];

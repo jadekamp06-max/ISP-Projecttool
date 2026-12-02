@@ -933,7 +933,7 @@
     };
   }
 
-  function parseBasicCalculationCsv(rows, delimiter, detailHeaderIdx, defaultRate, fileName = '') {
+function parseBasicCalculationCsv(rows, delimiter, detailHeaderIdx, defaultRate, fileName = '') {
     let detectedProjectNumber = null;
     let detectedClient = null;
     let detectedName = null;
@@ -992,10 +992,9 @@
       }
     }
 
-    // Fallback: zoek 6-cijferig ISP-projectnummer (200xxx / 24xxxx) in metadata boven de calculatietabel of in bestandsnaam
     if (!detectedProjectNumber) {
       for (let r = 0; r < searchMaxRow && !detectedProjectNumber; r++) {
-        for (let c = 0; c < Math.min(rows[r].length, 6); c++) {
+        for (let c = 0; c < Math.min(rows[r].length, 8); c++) {
           const val = stripUtf8Bom(rows[r][c] || '').trim();
           if (/^(200\d{3,}|2\d{5}|P\d{5,})$/i.test(val)) {
             detectedProjectNumber = val;
@@ -1008,29 +1007,32 @@
       detectedProjectNumber = extractProjectNumberFromTextOrName(fileName);
     }
 
-    // 2. Lees samenvattingsblok (Werkplaatsuren / Kantooruren / Materialen) bovenaan
+    // 2. Lees samenvattingsblok bovenaan (dynamisch zoeken naar Werkplaatsuren / Kantooruren / Materialen)
     let summaryWerkplaatsUren = 0;
     let summaryKantoorUren = 0;
     let summaryTotalVerkoop = 0;
     for (let r = 0; r < searchMaxRow; r++) {
       const cols = rows[r];
-      const typeCode = String(cols[5] || '').trim();
-      const label = String(cols[6] || '').trim().toLowerCase();
-      const salesCell = parseCleanNumber(cols[7], delimiter);
-      const hoursCell = parseCleanNumber(cols[8], delimiter);
-
-      if (typeCode === '1' || label.includes('werkplaatsuren')) {
-        if (hoursCell > 0) summaryWerkplaatsUren = hoursCell;
-        if (salesCell > 0) summaryTotalVerkoop += salesCell;
-      } else if (typeCode === '2' || label.includes('kantooruren')) {
-        if (hoursCell > 0) summaryKantoorUren = hoursCell;
-        if (salesCell > 0) summaryTotalVerkoop += salesCell;
-      } else if (typeCode === '3' || typeCode === '4' || typeCode === '5' || label.includes('materialen')) {
-        if (salesCell > 0) summaryTotalVerkoop += salesCell;
+      for (let c = 0; c < Math.min(cols.length, 10); c++) {
+        const label = String(cols[c] || '').trim().toLowerCase();
+        if (label === 'werkplaatsuren') {
+          const salesVal = parseCleanNumber(cols[c + 1], delimiter);
+          const hoursVal = parseCleanNumber(cols[c + 2], delimiter);
+          if (hoursVal > 0) summaryWerkplaatsUren = hoursVal;
+          if (salesVal > 0) summaryTotalVerkoop += salesVal;
+        } else if (label === 'kantooruren') {
+          const salesVal = parseCleanNumber(cols[c + 1], delimiter);
+          const hoursVal = parseCleanNumber(cols[c + 2], delimiter);
+          if (hoursVal > 0) summaryKantoorUren = hoursVal;
+          if (salesVal > 0) summaryTotalVerkoop += salesVal;
+        } else if (label === 'materialen') {
+          const salesVal = parseCleanNumber(cols[c + 1], delimiter);
+          if (salesVal > 0) summaryTotalVerkoop += salesVal;
+        }
       }
     }
 
-    // 3. Lees detailregels onder 'Positie;Type;Aantal;Unit / Type;Prijs p/st;Subtotaal...'
+    // 3. Lees detailregels onder 'Positie;Type;Aantal;Unit / Type;Prijs p/st;Subtotaal;...;kostprijs;...;kostprijs lijn'
     let begroteWerkplaatsUren = 0;
     let begroteKantoorUren = 0;
     let arbeidBegrootKostprijs = 0;
@@ -1047,17 +1049,20 @@
       const unitIdx = findColumnIndexExactFirst(headerNorm, ['unittype', 'omschrijving', 'unit'], ['unit', 'omschrijving'], 4);
       const prijsStukIdx = findColumnIndexExactFirst(headerNorm, ['prijspst', 'verkoopprijs'], ['prijspst'], 5);
       const subtotaalIdx = findColumnIndexExactFirst(headerNorm, ['subtotaal'], ['subtotaal'], 6);
-      const kostprijsLijnIdx = findColumnIndexExactFirst(headerNorm, ['kostprijslijn'], ['kostprijslijn'], 16);
-      const kostprijsIdx = findColumnIndexExactFirst(headerNorm, ['kostprijs'], [], 14);
+      const kostprijsLijnIdx = findColumnIndexExactFirst(headerNorm, ['kostprijslijn'], ['kostprijslijn'], -1);
+      const kostprijsIdx = findColumnIndexExactFirst(headerNorm, ['kostprijs'], [], -1);
 
       for (let r = detailHeaderIdx + 1; r < rows.length; r++) {
         const cols = rows[r];
+        if (cols.some(cell => /^#(DELING|DIV|WAARDE|VALUE|REF|NAME)/i.test(String(cell || '').trim()))) {
+          continue;
+        }
+
         const rawType = String(cols[typeIdx] || '').trim();
         const rawAantal = String(cols[aantalIdx] || '').trim();
         const rawUnit = String(cols[unitIdx] || '').trim();
         const rowSubtotaal = subtotaalIdx >= 0 ? parseCleanNumber(cols[subtotaalIdx], delimiter) : 0;
 
-        // Totaalregel onderaan (bijv. regel 61: ;;;;;;€ 5.827;;...)
         if (!rawType && !rawAantal && !rawUnit && rowSubtotaal > 0) {
           bottomTotalVerkoop = rowSubtotaal;
           continue;
@@ -1125,7 +1130,6 @@
       lineCount
     };
   }
-
   function analyzeCsvImport(text, defaultRate = DEFAULT_GLOBAL_RATE, options = {}) {
     const cleanedText = stripUtf8Bom(text);
     const lines = String(cleanedText || '')
